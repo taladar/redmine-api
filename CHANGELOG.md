@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1 - 2026-11-23 09:35:58Z
+
+### ⚙️ Miscellaneous Tasks
+
+- *(dependencies)* Update dependencies to fix RUSTSEC-2026-0592
+
 ## 0.13.0 - 2026-11-18 13:25:04Z
 
 ### 🚀 Features
