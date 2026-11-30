@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "redmine-api"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "bytes",
  "derive_builder",

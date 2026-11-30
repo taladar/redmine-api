@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.2 - 2026-11-30 11:05:37Z
+
+### 🚀 Features
+
+- *(issues)* Add allowed_statuses to Issue and make is_private public
+
 ## 0.13.1 - 2026-11-23 09:35:58Z
 
 ### ⚙️ Miscellaneous Tasks
