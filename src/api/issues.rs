@@ -330,7 +330,7 @@ pub struct Issue {
     /// the issue description
     pub description: Option<String>,
     /// is the issue private (only visible to roles that have the relevant permission enabled)
-    is_private: Option<bool>,
+    pub is_private: Option<bool>,
     /// the start date for the issue
     pub start_date: Option<time::Date>,
     /// the due date for the issue
@@ -378,6 +378,13 @@ pub struct Issue {
     /// watchers
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watchers: Option<Vec<UserEssentials>>,
+    /// the statuses the current user can set on this issue (only when
+    /// [IssueInclude::AllowedStatuses] is used, needs Redmine 5.0 or later)
+    ///
+    /// This is an empty list, not None, if the workflow has no transitions
+    /// for the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_statuses: Option<Vec<IssueStatusEssentials>>,
     /// the hours spent
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spent_hours: Option<f64>,
@@ -1628,6 +1635,30 @@ pub(crate) mod test {
     #[function_name::named]
     #[traced_test]
     #[test]
+    fn test_get_issue_allowed_statuses() -> Result<(), Box<dyn Error>> {
+        let _w_issues = ISSUES_LOCK.blocking_write();
+        let name = format!("unittest_{}", function_name!());
+        with_project(&name, |redmine, project_id, _name| {
+            let issue = create_issue(redmine, project_id, "Test issue for allowed statuses")?;
+            let endpoint = GetIssue::builder().id(issue.id).build()?;
+            let IssueWrapper { issue: without } =
+                redmine.json_response_body::<_, IssueWrapper<Issue>>(&endpoint)?;
+            assert_eq!(without.allowed_statuses, None);
+            let endpoint = GetIssue::builder()
+                .id(issue.id)
+                .include(vec![IssueInclude::AllowedStatuses])
+                .build()?;
+            let IssueWrapper { issue: with } =
+                redmine.json_response_body::<_, IssueWrapper<Issue>>(&endpoint)?;
+            assert!(with.allowed_statuses.is_some());
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[function_name::named]
+    #[traced_test]
+    #[test]
     fn test_create_issue() -> Result<(), Box<dyn Error>> {
         let _w_issues = ISSUES_LOCK.blocking_write();
         let name = format!("unittest_{}", function_name!());
@@ -1974,6 +2005,7 @@ pub(crate) mod test {
                     IssueInclude::Relations,
                     IssueInclude::Journals,
                     IssueInclude::Watchers,
+                    IssueInclude::AllowedStatuses,
                 ])
                 .build()?;
             let IssueWrapper { issue: mut value } =
