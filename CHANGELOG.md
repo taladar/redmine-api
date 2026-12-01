@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.3 - 2026-12-01 11:15:32Z
+
+### 🐛 Bug Fixes
+
+- *(dependencies)* Remove unmaintained chrono (RUSTSEC-2026-0543)
+
 ## 0.13.2 - 2026-11-30 11:05:37Z
 
 ### 🚀 Features
