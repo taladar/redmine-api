@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.4 - 2026-12-04 11:28:29Z
+
+### 🐛 Bug Fixes
+
+- *(dependencies)* Update yanked pin-project-lite to 0.2.19
+
 ## 0.13.3 - 2026-12-01 11:15:32Z
 
 ### 🐛 Bug Fixes
