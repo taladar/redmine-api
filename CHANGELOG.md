@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.5 - 2026-12-07 15:39:20Z
+
+### 🐛 Bug Fixes
+
+- *(dependencies)* Update serde_json to 1.0.157 (RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650)
+
 ## 0.13.4 - 2026-12-04 11:28:29Z
 
 ### 🐛 Bug Fixes
