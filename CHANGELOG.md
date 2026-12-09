@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.6 - 2026-12-09 09:18:24Z
+
+### 🐛 Bug Fixes
+
+- *(dependencies)* Update serde to 1.0.230
+
 ## 0.13.5 - 2026-12-07 15:39:20Z
 
 ### 🐛 Bug Fixes
