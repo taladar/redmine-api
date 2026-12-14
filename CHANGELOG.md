@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.7 - 2026-12-14 15:25:10Z
+
+### 🚀 Features
+
+- *(issues)* Add UpdateJournal endpoint to edit notes and their privacy
+
 ## 0.13.6 - 2026-12-09 09:18:24Z
 
 ### 🐛 Bug Fixes
