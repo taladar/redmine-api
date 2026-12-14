@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0 - 2026-12-14 15:56:11Z
+
+### 🐛 Bug Fixes
+
+- *(api)* [**breaking**] Impersonate users by login instead of id
+
 ## 0.13.7 - 2026-12-14 15:25:10Z
 
 ### 🚀 Features
