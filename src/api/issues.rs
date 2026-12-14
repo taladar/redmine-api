@@ -1495,6 +1495,86 @@ impl Endpoint for RemoveWatcher {
     }
 }
 
+/// The endpoint to update a journal (a comment and/or change entry) of an
+/// issue, i.e. to edit the notes of a comment or to make it private or public
+///
+/// The journal ids are returned in [Issue::journals] when fetching an issue
+/// with [GetIssue] and [IssueInclude::Journals].
+///
+/// This endpoint was added in Redmine 5.0.
+///
+/// Permissions on the Redmine side:
+///
+/// - the user needs either the "Edit notes" permission or the "Edit own
+///   notes" permission and to be the author of the journal, otherwise Redmine
+///   responds with 403 Forbidden, even if only `private_notes` is changed
+/// - `private_notes` additionally requires the "Set notes as private"
+///   permission, without it Redmine silently ignores that field
+///
+/// Setting the notes of a journal to an empty string removes the comment but
+/// keeps the journal (and any attribute changes recorded in it).
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Clone, Builder, Serialize)]
+#[builder(setter(strip_option), build_fn(validate = "Self::validate"))]
+pub struct UpdateJournal<'a> {
+    /// id of the journal to update
+    #[serde(skip_serializing)]
+    id: u64,
+    /// the new notes (comment text) of the journal
+    #[builder(setter(into), default)]
+    notes: Option<Cow<'a, str>>,
+    /// whether the notes of the journal are private
+    #[builder(default)]
+    private_notes: Option<bool>,
+}
+
+impl UpdateJournalBuilder<'_> {
+    /// ensures that at least one field is changed when [Self::build()] is
+    /// called since Redmine responds with an internal server error to an
+    /// update without any journal attributes
+    fn validate(&self) -> Result<(), String> {
+        if matches!(self.notes, None | Some(None))
+            && matches!(self.private_notes, None | Some(None))
+        {
+            return Err("at least one of notes and private_notes has to be set".to_owned());
+        }
+        Ok(())
+    }
+}
+
+impl<'a> UpdateJournal<'a> {
+    /// Create a builder for the endpoint.
+    #[must_use]
+    pub fn builder() -> UpdateJournalBuilder<'a> {
+        UpdateJournalBuilder::default()
+    }
+}
+
+impl Endpoint for UpdateJournal<'_> {
+    fn method(&self) -> Method {
+        Method::PUT
+    }
+
+    fn endpoint(&self) -> Cow<'static, str> {
+        format!("journals/{}.json", self.id).into()
+    }
+
+    fn body(&self) -> Result<Option<(&'static str, Vec<u8>)>, crate::Error> {
+        Ok(Some((
+            "application/json",
+            serde_json::to_vec(&JournalWrapper::<&UpdateJournal> { journal: self })?,
+        )))
+    }
+}
+
+/// A lot of APIs in Redmine wrap their data in an extra layer, this is a
+/// helper struct for outer layers with a journal field holding the inner data
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct JournalWrapper<T> {
+    /// to parse JSON with a journal key
+    pub journal: T,
+}
+
 /// helper struct for outer layers with a issues field holding the inner data
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct IssuesWrapper<T> {
@@ -1851,6 +1931,123 @@ pub(crate) mod test {
             assert_eq!(issue.estimated_hours, None);
             assert_eq!(issue.start_date, None);
             assert_eq!(issue.due_date, None);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_update_journal_body() -> Result<(), Box<dyn Error>> {
+        let endpoint = super::UpdateJournal::builder()
+            .id(42)
+            .notes("changed notes")
+            .private_notes(true)
+            .build()?;
+        assert_eq!(endpoint.endpoint(), "journals/42.json");
+        let Some((_, body)) = endpoint.body()? else {
+            return Err("update journal has no body".into());
+        };
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "journal": {
+                    "notes": "changed notes",
+                    "private_notes": true,
+                }
+            })
+        );
+        let endpoint = super::UpdateJournal::builder()
+            .id(42)
+            .private_notes(false)
+            .build()?;
+        let Some((_, body)) = endpoint.body()? else {
+            return Err("update journal has no body".into());
+        };
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "journal": {
+                    "private_notes": false,
+                }
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_update_journal_without_changes() {
+        let result = super::UpdateJournal::builder().id(42).build();
+        assert_eq!(
+            result.map_err(|e| e.to_string()).err(),
+            Some("at least one of notes and private_notes has to be set".to_owned())
+        );
+    }
+
+    /// fetches the journals of the given issue
+    fn issue_journals(
+        redmine: &crate::api::Redmine,
+        issue_id: u64,
+    ) -> Result<Vec<Journal>, Box<dyn Error>> {
+        let endpoint = GetIssue::builder()
+            .id(issue_id)
+            .include(vec![IssueInclude::Journals])
+            .build()?;
+        let IssueWrapper { issue } =
+            redmine.json_response_body::<_, IssueWrapper<Issue>>(&endpoint)?;
+        issue
+            .journals
+            .ok_or_else(|| "issue fetched with journals has no journals".into())
+    }
+
+    #[function_name::named]
+    #[traced_test]
+    #[test]
+    fn test_update_journal() -> Result<(), Box<dyn Error>> {
+        let _w_issues = ISSUES_LOCK.blocking_write();
+        let name = format!("unittest_{}", function_name!());
+        with_project(&name, |redmine, project_id, _name| {
+            let issue = create_issue(redmine, project_id, "Test issue for journal updates")?;
+            let comment_endpoint = super::UpdateIssue::builder()
+                .id(issue.id)
+                .notes(Cow::Borrowed("original notes"))
+                .build()?;
+            redmine.ignore_response_body::<_>(&comment_endpoint)?;
+            let journals = issue_journals(redmine, issue.id)?;
+            let [journal] = journals.as_slice() else {
+                return Err(format!("expected exactly one journal, got {journals:?}").into());
+            };
+            assert_eq!(journal.notes.as_deref(), Some("original notes"));
+            assert!(!journal.private_notes);
+            let journal_id = journal.id;
+
+            let update_endpoint = super::UpdateJournal::builder()
+                .id(journal_id)
+                .notes("changed notes")
+                .private_notes(true)
+                .build()?;
+            redmine.ignore_response_body::<_>(&update_endpoint)?;
+            let journals = issue_journals(redmine, issue.id)?;
+            let [journal] = journals.as_slice() else {
+                return Err(format!("expected exactly one journal, got {journals:?}").into());
+            };
+            assert_eq!(journal.id, journal_id);
+            assert_eq!(journal.notes.as_deref(), Some("changed notes"));
+            assert!(journal.private_notes);
+            assert!(journal.updated_by.is_some());
+
+            let update_endpoint = super::UpdateJournal::builder()
+                .id(journal_id)
+                .private_notes(false)
+                .build()?;
+            redmine.ignore_response_body::<_>(&update_endpoint)?;
+            let journals = issue_journals(redmine, issue.id)?;
+            let [journal] = journals.as_slice() else {
+                return Err(format!("expected exactly one journal, got {journals:?}").into());
+            };
+            assert_eq!(journal.notes.as_deref(), Some("changed notes"));
+            assert!(!journal.private_notes);
             Ok(())
         })?;
         Ok(())
