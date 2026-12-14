@@ -66,7 +66,7 @@ use tracing::{debug, error, trace};
 #[derive(derive_more::Debug)]
 #[expect(
     clippy::struct_field_names,
-    reason = "redmine_url disambiguates from the impersonate_user_id and matches public accessor naming"
+    reason = "redmine_url disambiguates from the impersonate_user_login and matches public accessor naming"
 )]
 pub struct Redmine {
     /// the reqwest client we use to perform our API requests
@@ -76,8 +76,8 @@ pub struct Redmine {
     /// a redmine API key, usually 40 hex digits where the letters (a-f) are lower case
     #[debug(skip)]
     api_key: String,
-    /// the user id we want to impersonate, only works if the API key we use has admin privileges
-    impersonate_user_id: Option<u64>,
+    /// the login of the user we want to impersonate, only works if the API key we use has admin privileges
+    impersonate_user_login: Option<String>,
 }
 
 /// main API client object (async)
@@ -90,8 +90,8 @@ pub struct RedmineAsync {
     /// a redmine API key, usually 40 hex digits where the letters (a-f) are lower case
     #[debug(skip)]
     api_key: String,
-    /// the user id we want to impersonate, only works if the API key we use has admin privileges
-    impersonate_user_id: Option<u64>,
+    /// the login of the user we want to impersonate, only works if the API key we use has admin privileges
+    impersonate_user_login: Option<String>,
 }
 
 /// helper function to parse the redmine URL in the environment variable
@@ -144,7 +144,7 @@ impl Redmine {
             client,
             redmine_url,
             api_key: api_key.to_string(),
-            impersonate_user_id: None,
+            impersonate_user_login: None,
         })
     }
 
@@ -166,11 +166,13 @@ impl Redmine {
         Self::new(client, redmine_url, &api_key)
     }
 
-    /// Sets the user id of a user to impersonate in all future API calls
+    /// Sets the login of a user to impersonate in all future API calls
     ///
-    /// this requires Redmine admin privileges
-    pub const fn impersonate_user(&mut self, id: u64) {
-        self.impersonate_user_id = Some(id);
+    /// This requires Redmine admin privileges. Redmine identifies the user by
+    /// login (not by id) and responds with 412 Precondition Failed to every
+    /// request if there is no active user with that login.
+    pub fn impersonate_user(&mut self, login: &str) {
+        self.impersonate_user_login = Some(login.to_owned());
     }
 
     /// returns the redmine base url
@@ -209,7 +211,7 @@ impl Redmine {
             client,
             redmine_url,
             api_key,
-            impersonate_user_id,
+            impersonate_user_login,
         } = self;
         let mut url = redmine_url.join(endpoint)?;
         parameters.add_to_url(&mut url);
@@ -217,8 +219,8 @@ impl Redmine {
         let req = client
             .request(method.clone(), url.clone())
             .header("x-redmine-api-key", api_key);
-        let req = if let Some(user_id) = impersonate_user_id {
-            req.header("X-Redmine-Switch-User", format!("{user_id}"))
+        let req = if let Some(login) = impersonate_user_login {
+            req.header("X-Redmine-Switch-User", login)
         } else {
             req
         };
@@ -491,7 +493,7 @@ impl RedmineAsync {
             client,
             redmine_url,
             api_key: api_key.to_string(),
-            impersonate_user_id: None,
+            impersonate_user_login: None,
         }))
     }
 
@@ -513,11 +515,13 @@ impl RedmineAsync {
         Self::new(client, redmine_url, &api_key)
     }
 
-    /// Sets the user id of a user to impersonate in all future API calls
+    /// Sets the login of a user to impersonate in all future API calls
     ///
-    /// this requires Redmine admin privileges
-    pub const fn impersonate_user(&mut self, id: u64) {
-        self.impersonate_user_id = Some(id);
+    /// This requires Redmine admin privileges. Redmine identifies the user by
+    /// login (not by id) and responds with 412 Precondition Failed to every
+    /// request if there is no active user with that login.
+    pub fn impersonate_user(&mut self, login: &str) {
+        self.impersonate_user_login = Some(login.to_owned());
     }
 
     /// returns the redmine base url
@@ -556,7 +560,7 @@ impl RedmineAsync {
             client,
             redmine_url,
             api_key,
-            impersonate_user_id,
+            impersonate_user_login,
         } = self.as_ref();
         let mut url = redmine_url.join(endpoint)?;
         parameters.add_to_url(&mut url);
@@ -564,8 +568,8 @@ impl RedmineAsync {
         let req = client
             .request(method.clone(), url.clone())
             .header("x-redmine-api-key", api_key);
-        let req = if let Some(user_id) = impersonate_user_id {
-            req.header("X-Redmine-Switch-User", format!("{user_id}"))
+        let req = if let Some(login) = impersonate_user_login {
+            req.header("X-Redmine-Switch-User", login)
         } else {
             req
         };

@@ -667,6 +667,81 @@ pub(crate) mod test {
         Ok(())
     }
 
+    #[function_name::named]
+    #[traced_test]
+    #[test]
+    fn test_impersonate_user() -> Result<(), Box<dyn Error>> {
+        let _w_user = USER_LOCK.blocking_write();
+        let name = format!("unittest_{}", function_name!());
+        crate::api::test_helpers::setup()?;
+        let client = || {
+            reqwest::blocking::Client::builder()
+                .tls_backend_rustls()
+                .build()
+        };
+        let redmine = crate::api::Redmine::from_env(client()?)?;
+        let list_endpoint = ListUsers::builder().name(name.clone()).build()?;
+        let users: Vec<User> = redmine.json_response_body_all_pages(&list_endpoint)?;
+        for user in users {
+            let delete_endpoint = DeleteUser::builder().id(user.id).build()?;
+            redmine.ignore_response_body::<_>(&delete_endpoint)?;
+        }
+        let create_endpoint = CreateUser::builder()
+            .login(name.clone())
+            .firstname("Unit")
+            .lastname("Test")
+            .mail(format!("unit-test_{name}@example.org"))
+            .build()?;
+        let UserWrapper { user } =
+            redmine.json_response_body::<_, UserWrapper<User>>(&create_endpoint)?;
+        let result = (|| -> Result<(), Box<dyn Error>> {
+            let my_account_endpoint = crate::api::my_account::GetMyAccount::builder().build()?;
+            let mut impersonating = crate::api::Redmine::from_env(client()?)?;
+            impersonating.impersonate_user(&name);
+            let UserWrapper { user: account } = impersonating.json_response_body::<_, UserWrapper<
+                crate::api::my_account::MyAccount,
+            >>(&my_account_endpoint)?;
+            assert_eq!(account.id, user.id);
+            assert_eq!(account.login, name);
+
+            tokio::runtime::Runtime::new()?.block_on(async {
+                let mut redmine_async = crate::api::RedmineAsync::from_env(
+                    reqwest::Client::builder().tls_backend_rustls().build()?,
+                )?;
+                std::sync::Arc::get_mut(&mut redmine_async)
+                    .ok_or("RedmineAsync is shared")?
+                    .impersonate_user(&name);
+                let UserWrapper { user: account } = redmine_async
+                    .json_response_body::<_, UserWrapper<crate::api::my_account::MyAccount>>(
+                        &my_account_endpoint,
+                    )
+                    .await?;
+                assert_eq!(account.id, user.id);
+                Ok::<_, Box<dyn Error>>(())
+            })?;
+
+            let mut unknown = crate::api::Redmine::from_env(client()?)?;
+            unknown.impersonate_user(&format!("{name}_does_not_exist"));
+            let result = unknown
+                .json_response_body::<_, UserWrapper<crate::api::my_account::MyAccount>>(
+                    &my_account_endpoint,
+                );
+            assert!(
+                matches!(
+                    result,
+                    Err(crate::Error::HttpErrorResponse(
+                        reqwest::StatusCode::PRECONDITION_FAILED
+                    ))
+                ),
+                "impersonating an unknown login should fail with 412, got {result:?}"
+            );
+            Ok(())
+        })();
+        let delete_endpoint = DeleteUser::builder().id(user.id).build()?;
+        redmine.ignore_response_body::<_>(&delete_endpoint)?;
+        result
+    }
+
     // this test causes emails to be sent so we comment it out, mainly it was
     // meant to check if the send_information attribute is inside or outside the
     // user object in CreateUser (the docs in the wiki say outside and that really
