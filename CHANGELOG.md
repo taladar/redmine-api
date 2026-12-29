@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.14.2 - 2026-12-29 13:26:26Z
+
+### 🚀 Features
+
+- *(client)* Additional headers for every request
+
+### ⚙️ Miscellaneous Tasks
+
+- *(dependencies)* Update dependencies
+
 ## 0.14.1 - 2026-12-28 14:03:22Z
 
 ### ⚙️ Miscellaneous Tasks
