@@ -78,6 +78,9 @@ pub struct Redmine {
     api_key: String,
     /// the login of the user we want to impersonate, only works if the API key we use has admin privileges
     impersonate_user_login: Option<String>,
+    /// supplies additional headers for every request
+    #[debug(skip)]
+    request_headers: Option<RequestHeaders>,
 }
 
 /// main API client object (async)
@@ -92,7 +95,13 @@ pub struct RedmineAsync {
     api_key: String,
     /// the login of the user we want to impersonate, only works if the API key we use has admin privileges
     impersonate_user_login: Option<String>,
+    /// supplies additional headers for every request
+    #[debug(skip)]
+    request_headers: Option<RequestHeaders>,
 }
+
+/// a function that supplies additional headers for a request
+type RequestHeaders = Box<dyn Fn() -> reqwest::header::HeaderMap + Send + Sync>;
 
 /// helper function to parse the redmine URL in the environment variable
 fn parse_url<'de, D>(deserializer: D) -> Result<url::Url, D::Error>
@@ -145,6 +154,7 @@ impl Redmine {
             redmine_url,
             api_key: api_key.to_string(),
             impersonate_user_login: None,
+            request_headers: None,
         })
     }
 
@@ -164,6 +174,20 @@ impl Redmine {
         let api_key = env_options.redmine_api_key;
 
         Self::new(client, redmine_url, &api_key)
+    }
+
+    /// Sets a function that supplies additional headers for all future API
+    /// calls
+    ///
+    /// It is called right before each request is sent (once per page for
+    /// paginated endpoints), in the thread that sends it, e.g. for a
+    /// `traceparent` header with the current span. Its headers replace headers
+    /// of the same name set by this crate.
+    pub fn set_request_headers(
+        &mut self,
+        request_headers: impl Fn() -> reqwest::header::HeaderMap + Send + Sync + 'static,
+    ) {
+        self.request_headers = Some(Box::new(request_headers));
     }
 
     /// Sets the login of a user to impersonate in all future API calls
@@ -212,6 +236,7 @@ impl Redmine {
             redmine_url,
             api_key,
             impersonate_user_login,
+            request_headers,
         } = self;
         let mut url = redmine_url.join(endpoint)?;
         parameters.add_to_url(&mut url);
@@ -234,6 +259,11 @@ impl Redmine {
                 );
             }
             req.body(data).header("Content-Type", mime)
+        } else {
+            req
+        };
+        let req = if let Some(request_headers) = request_headers {
+            req.headers(request_headers())
         } else {
             req
         };
@@ -494,6 +524,7 @@ impl RedmineAsync {
             redmine_url,
             api_key: api_key.to_string(),
             impersonate_user_login: None,
+            request_headers: None,
         }))
     }
 
@@ -513,6 +544,23 @@ impl RedmineAsync {
         let api_key = env_options.redmine_api_key;
 
         Self::new(client, redmine_url, &api_key)
+    }
+
+    /// Sets a function that supplies additional headers for all future API
+    /// calls
+    ///
+    /// It is called right before each request is sent (once per page for
+    /// paginated endpoints), in the task that sends it, e.g. for a
+    /// `traceparent` header with the current span. Its headers replace headers
+    /// of the same name set by this crate.
+    ///
+    /// Use [`std::sync::Arc::get_mut`] right after creating the client to call
+    /// this.
+    pub fn set_request_headers(
+        &mut self,
+        request_headers: impl Fn() -> reqwest::header::HeaderMap + Send + Sync + 'static,
+    ) {
+        self.request_headers = Some(Box::new(request_headers));
     }
 
     /// Sets the login of a user to impersonate in all future API calls
@@ -561,6 +609,7 @@ impl RedmineAsync {
             redmine_url,
             api_key,
             impersonate_user_login,
+            request_headers,
         } = self.as_ref();
         let mut url = redmine_url.join(endpoint)?;
         parameters.add_to_url(&mut url);
@@ -583,6 +632,11 @@ impl RedmineAsync {
                 );
             }
             req.body(data).header("Content-Type", mime)
+        } else {
+            req
+        };
+        let req = if let Some(request_headers) = request_headers {
+            req.headers(request_headers())
         } else {
             req
         };
@@ -1905,5 +1959,93 @@ where
 impl<E> EndpointParameter<E> for std::sync::Arc<E> {
     fn into_arc(self) -> Self {
         self
+    }
+}
+
+#[cfg(test)]
+mod request_headers_test {
+    //! tests for the additional request headers against a local socket, no
+    //! Redmine needed
+    use super::{Redmine, RedmineAsync};
+    use crate::api::my_account::GetMyAccount;
+    use pretty_assertions::assert_eq;
+    use std::error::Error;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread::JoinHandle;
+
+    /// the `x-test` headers of the requests received
+    type Received = JoinHandle<Result<Vec<String>, std::io::Error>>;
+
+    /// answer some requests with 204 and collect their `x-test` headers
+    fn server(requests: usize) -> Result<(url::Url, Received), Box<dyn Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?).parse()?;
+        let received = std::thread::spawn(move || {
+            let mut values = Vec::new();
+            for _ in 0..requests {
+                let (mut stream, _) = listener.accept()?;
+                for line in BufReader::new(stream.try_clone()?).lines() {
+                    let line = line?;
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("x-test: ") {
+                        values.push(value.to_owned());
+                    }
+                }
+                stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+            }
+            Ok(values)
+        });
+        Ok((url, received))
+    }
+
+    /// a function that supplies a header with a different value for each call
+    fn counting_headers() -> impl Fn() -> reqwest::header::HeaderMap + Send + Sync + 'static {
+        let calls = AtomicU64::new(0);
+        move || {
+            let call = calls.fetch_add(1, Ordering::Relaxed);
+            std::iter::once((
+                reqwest::header::HeaderName::from_static("x-test"),
+                reqwest::header::HeaderValue::from(call),
+            ))
+            .collect()
+        }
+    }
+
+    #[test]
+    fn supplied_for_each_request() -> Result<(), Box<dyn Error>> {
+        let (url, received) = server(2)?;
+        let mut redmine = Redmine::new(reqwest::blocking::Client::new(), url, "key")?;
+        redmine.set_request_headers(counting_headers());
+        let endpoint = GetMyAccount::builder().build()?;
+        for _ in 0..2 {
+            // the empty response is an error, only the request matters here
+            let _ignored: Result<serde_json::Value, _> = redmine.json_response_body(&endpoint);
+        }
+        let values = received.join().map_err(|_panic| "server panicked")??;
+        assert_eq!(values, ["0", "1"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn supplied_for_each_async_request() -> Result<(), Box<dyn Error>> {
+        let (url, received) = server(2)?;
+        let mut redmine = RedmineAsync::new(reqwest::Client::new(), url, "key")?;
+        Arc::get_mut(&mut redmine)
+            .ok_or("client already shared")?
+            .set_request_headers(counting_headers());
+        let endpoint = Arc::new(GetMyAccount::builder().build()?);
+        for _ in 0..2 {
+            let _ignored: Result<serde_json::Value, _> = Arc::clone(&redmine)
+                .json_response_body(Arc::clone(&endpoint))
+                .await;
+        }
+        let values = received.join().map_err(|_panic| "server panicked")??;
+        assert_eq!(values, ["0", "1"]);
+        Ok(())
     }
 }
