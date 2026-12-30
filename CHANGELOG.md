@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.3 - 2026-12-30 13:00:40Z
+
+### ⚙️ Miscellaneous Tasks
+
+- *(dependencies)* Update reqwest
+
 ## 0.14.2 - 2026-12-29 13:26:26Z
 
 ### 🚀 Features
